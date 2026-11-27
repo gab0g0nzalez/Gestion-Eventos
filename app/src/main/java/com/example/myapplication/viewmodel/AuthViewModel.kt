@@ -3,10 +3,14 @@ package com.example.myapplication.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.myapplication.data.Repositorio
+import com.example.myapplication.data.ResultadoAuth
+import com.example.myapplication.data.UsuarioEntity
 import com.example.myapplication.domain.Validar
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -14,20 +18,18 @@ data class AuthUiState(
     val loginCorreo: String = "",
     val loginClave: String = "",
     val loginError: String? = null,
-    val regNombre: String = "",
-    val regCorreo: String = "",
-    val regClave: String = "",
-    val regArea: String = "",
-    val regZona: String = "",
-    val regTerminos: Boolean = false,
-    val regErrores: Map<String, String> = emptyMap()
+    /** Error devuelto por el servidor al confirmar el registro (por ejemplo, correo repetido). */
+    val registroError: String? = null,
+    val cargando: Boolean = false
 )
 
-/** Formularios de ingreso y registro. */
 class AuthViewModel(private val repo: Repositorio) : ViewModel() {
 
     private val _ui = MutableStateFlow(AuthUiState())
     val ui: StateFlow<AuthUiState> = _ui.asStateFlow()
+
+    val usuario: StateFlow<UsuarioEntity?> =
+        repo.usuarioActual().stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     fun editar(cambio: (AuthUiState) -> AuthUiState) {
         _ui.update(cambio)
@@ -40,36 +42,56 @@ class AuthViewModel(private val repo: Repositorio) : ViewModel() {
             return
         }
         viewModelScope.launch {
-            if (repo.iniciarSesion(actual.loginCorreo, actual.loginClave)) {
-                _ui.update { AuthUiState() }
-                onOk()
-            } else {
-                _ui.update { it.copy(loginError = "Correo o clave incorrectos") }
+            _ui.update { it.copy(cargando = true) }
+            when (val r = repo.iniciarSesion(actual.loginCorreo, actual.loginClave)) {
+                ResultadoAuth.Ok -> {
+                    _ui.update { AuthUiState() }
+                    onOk()
+                }
+                is ResultadoAuth.ErrorRed -> _ui.update { it.copy(loginError = r.mensaje, cargando = false) }
+                else -> _ui.update { it.copy(loginError = "Correo o clave incorrectos", cargando = false) }
             }
         }
     }
 
-    fun registrar(onOk: () -> Unit) {
-        val s = _ui.value
-        val errores = Validar.registro(
-            s.regNombre, s.regCorreo, s.regClave, s.regArea, s.regZona, s.regTerminos
-        )
+    /**
+     * Crea la cuenta en usuarios-service. Los datos ya fueron validados por UsuarioViewModel
+     * (formulario de registro) y se confirman en la pantalla de resumen.
+     */
+    fun registrar(
+        nombre: String,
+        correo: String,
+        clave: String,
+        area: String,
+        zona: String,
+        onOk: () -> Unit
+    ) {
+        val errores = Validar.registro(nombre, correo, clave, area, zona, aceptaTerminos = true)
         if (errores.isNotEmpty()) {
-            _ui.update { it.copy(regErrores = errores) }
+            _ui.update { it.copy(registroError = errores.values.first()) }
             return
         }
         viewModelScope.launch {
-            val creado = repo.registrarUsuario(s.regNombre, s.regCorreo, s.regClave, s.regArea, s.regZona)
-            if (creado) {
-                _ui.update { AuthUiState() }
-                onOk()
-            } else {
-                _ui.update { it.copy(regErrores = mapOf("correo" to "Ya existe una cuenta con ese correo")) }
+            _ui.update { it.copy(cargando = true, registroError = null) }
+            when (val r = repo.registrarUsuario(nombre, correo, clave, area, zona)) {
+                ResultadoAuth.Ok -> {
+                    _ui.update { AuthUiState() }
+                    onOk()
+                }
+                ResultadoAuth.CorreoDuplicado ->
+                    _ui.update { it.copy(registroError = "Ya existe una cuenta con ese correo", cargando = false) }
+                is ResultadoAuth.ErrorRed -> _ui.update { it.copy(registroError = r.mensaje, cargando = false) }
+                else -> _ui.update { it.copy(registroError = "No se pudo registrar", cargando = false) }
             }
         }
     }
 
     fun limpiarErrores() {
-        _ui.update { it.copy(loginError = null, regErrores = emptyMap()) }
+        _ui.update { it.copy(loginError = null, registroError = null) }
+    }
+
+    fun cerrarSesion(onSalir: () -> Unit) {
+        repo.cerrarSesion()
+        onSalir()
     }
 }

@@ -19,7 +19,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.myapplication.data.UsuarioEntity
+import com.example.myapplication.domain.Activaciones
 import com.example.myapplication.domain.Alerta
+import com.example.myapplication.domain.Permisos
 import com.example.myapplication.navigation.Rutas
 import com.example.myapplication.ui.components.Insignia
 import com.example.myapplication.ui.components.PantallaPrincipal
@@ -36,6 +38,10 @@ fun InicioScreen(
 ) {
     val indicadores by homeVm.indicadores.collectAsState()
     val alertas by homeVm.alertas.collectAsState()
+    val supervision by homeVm.supervision.collectAsState()
+    val sinConexion by homeVm.sinConexion.collectAsState()
+    val oportunidades by homeVm.oportunidades.collectAsState()
+    val perfil = usuario?.perfil
 
     PantallaPrincipal(titulo = "Inicio", rutaActual = rutaActual, onNavegar = onNavegar) { padding ->
         Column(
@@ -46,6 +52,17 @@ fun InicioScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (sinConexion.isNotEmpty()) {
+                TarjetaInfo("Sin conexión con el servidor") {
+                    Text(
+                        "No se pudo actualizar desde: ${sinConexion.joinToString("; ")}. " +
+                            "Se muestran los datos guardados en el teléfono. Verifique que los tres microservicios " +
+                            "estén activos y la dirección en ApiConfig.kt.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
             Text("Hola, ${usuario?.nombre ?: "usuario"}", style = MaterialTheme.typography.headlineSmall)
             Text("Indicadores con datos ficticios.", style = MaterialTheme.typography.bodyMedium)
 
@@ -66,8 +83,51 @@ fun InicioScreen(
                 filas.forEach { (estado, cantidad) -> Text("${estado.etiqueta}: $cantidad") }
             }
 
-            Button(onClick = onNuevaOportunidad, modifier = Modifier.fillMaxWidth()) {
-                Text("Registrar nueva oportunidad")
+            usuario?.let { Text("Perfil: ${it.perfil.etiqueta}", style = MaterialTheme.typography.labelLarge) }
+
+            // 1. Ejecutivo comercial: registrar oportunidad → gestiones y propuestas
+            if (Permisos.puedeRegistrar(perfil)) {
+                TarjetaInfo("Ejecutivo comercial") {
+                    Text(
+                        "Registre eventos o actividades con su organización, contacto y prioridad; " +
+                            "luego registre gestiones, propuestas y la próxima acción desde el detalle.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Button(onClick = onNuevaOportunidad, modifier = Modifier.fillMaxWidth()) {
+                        Text("Registrar nueva oportunidad")
+                    }
+                }
+            }
+
+            // 2. Supervisor comercial: lista de oportunidades → supervisión y prioridades
+            TarjetaInfo(if (Permisos.puedeSupervisar(perfil)) "Supervisión y prioridades" else "Lista de oportunidades") {
+                if (Permisos.puedeSupervisar(perfil)) {
+                    Text("Alta prioridad activas: ${supervision.altaPrioridadActivas}")
+                    Text("Sin responsable: ${supervision.sinResponsable}")
+                    if (supervision.porResponsable.isEmpty()) Text("Aún no hay responsables asignados.")
+                    supervision.porResponsable.forEach {
+                        Text(
+                            "${it.nombre}: ${it.activas} activas (${it.altaPrioridad} de alta prioridad) · ${it.total} en total",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                } else {
+                    Text("Busque y filtre oportunidades, revise su estado, historial y responsables.", style = MaterialTheme.typography.bodySmall)
+                }
+                OutlinedButton(onClick = { onNavegar(Rutas.OPORTUNIDADES) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Ver lista de oportunidades")
+                }
+            }
+
+            // 3. Gestión de activaciones: módulo disponible para todos los perfiles
+            if (Permisos.puedeUsarActivaciones(perfil)) {
+                TarjetaInfo("Gestión de activaciones") {
+                    Text("Por coordinar: ${Activaciones.porCoordinar(oportunidades).size}")
+                    Text("Realizadas: ${Activaciones.realizadas(oportunidades).size}")
+                    Button(onClick = { onNavegar(Rutas.ACTIVACIONES) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Abrir módulo de activaciones")
+                    }
+                }
             }
             OutlinedButton(onClick = { onNavegar(Rutas.ALERTAS) }, modifier = Modifier.fillMaxWidth()) {
                 Text("Ver alertas (${alertas.size})")
@@ -82,6 +142,16 @@ fun InicioScreen(
                 }
                 OutlinedButton(onClick = { onNavegar(Rutas.CONTACTOS) }, modifier = Modifier.fillMaxWidth()) {
                     Text("Contactos")
+                }
+            }
+
+            TarjetaInfo("API externa") {
+                Text("Servicio de prueba (Retrofit). No forma parte de los datos de la empresa.", style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = { onNavegar(Rutas.EVENTOS_EXTERNOS) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Catálogo de eventos externos")
+                }
+                OutlinedButton(onClick = { onNavegar(Rutas.NOVEDADES) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Novedades (posts públicos)")
                 }
             }
         }

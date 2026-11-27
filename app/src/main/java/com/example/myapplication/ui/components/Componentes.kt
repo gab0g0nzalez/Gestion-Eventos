@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.DropdownMenu
@@ -39,6 +40,34 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.myapplication.navigation.Rutas
+
+/** Pide confirmación antes de eliminar. */
+@Composable
+fun ConfirmarEliminacion(
+    titulo: String,
+    mensaje: String,
+    onConfirmar: () -> Unit,
+    onCancelar: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onCancelar,
+        title = { Text(titulo) },
+        text = { Text(mensaje) },
+        confirmButton = { TextButton(onClick = onConfirmar) { Text("Eliminar") } },
+        dismissButton = { TextButton(onClick = onCancelar) { Text("Cancelar") } }
+    )
+}
+
+/** Informa por qué un registro no puede eliminarse todavía. */
+@Composable
+fun AvisoNoEliminable(motivo: String, onCerrar: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onCerrar,
+        title = { Text("No se puede eliminar") },
+        text = { Text(motivo) },
+        confirmButton = { TextButton(onClick = onCerrar) { Text("Entendido") } }
+    )
+}
 
 /** Campo de texto con mensaje de error opcional. */
 @Composable

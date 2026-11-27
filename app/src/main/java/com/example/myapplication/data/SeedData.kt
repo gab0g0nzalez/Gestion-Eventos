@@ -4,46 +4,80 @@ import com.example.myapplication.domain.Fechas
 import com.example.myapplication.domain.Seguridad
 
 /**
- * Datos 100% ficticios para demostración y pruebas (caso DSY1105, sección 7).
- * No corresponden a personas, empresas ni contactos reales. Las fechas son relativas a hoy
- * para que las alertas se vean con datos recientes.
- * Credenciales de prueba: comercial@ejemplo.com / 123456
+ * Usuarios ficticios listos para usar (caso DSY1105, sección 7). No corresponden a personas reales.
+ * Credenciales de prueba (clave de todos: 123456):
+ *   comercial@ejemplo.com | supervisor@ejemplo.com | marketing@ejemplo.com
+ *
+ * Son los mismos tres usuarios que carga usuarios-service la primera vez que arranca (ids 1, 2 y 3),
+ * así la app puede mostrarlos y permitir el ingreso de prueba aunque el servidor aún no responda.
+ * También trae datos de ejemplo (eventos, organizaciones, contactos y oportunidades) para probar sin servidor.
  */
 object SeedData {
 
+    const val CLAVE_DEMO = "123456"
+
+    fun usuarios(): List<UsuarioEntity> {
+        val ahora = Fechas.ahora()
+        val hash = Seguridad.hash(CLAVE_DEMO)
+        return listOf(
+            UsuarioEntity(
+                id = 1, nombre = "Ejecutivo Demo", correo = "comercial@ejemplo.com", claveHash = hash,
+                perfil = Perfil.COMERCIAL, area = "Convenios corporativos", zona = "Región Metropolitana",
+                fechaCreacion = ahora, fechaActualizacion = ahora
+            ),
+            UsuarioEntity(
+                id = 2, nombre = "Supervisora Demo", correo = "supervisor@ejemplo.com", claveHash = hash,
+                perfil = Perfil.SUPERVISOR, area = "Supervisión comercial", zona = "Región Metropolitana",
+                fechaCreacion = ahora, fechaActualizacion = ahora
+            ),
+            UsuarioEntity(
+                id = 3, nombre = "Marketing Demo", correo = "marketing@ejemplo.com", claveHash = hash,
+                perfil = Perfil.MARKETING, area = "Comunicaciones", zona = "Valparaíso",
+                fechaCreacion = ahora, fechaActualizacion = ahora
+            )
+        )
+    }
+
+    /** Usuario de demostración que coincide con el correo y la clave, o null. */
+    fun buscar(correo: String, clave: String): UsuarioEntity? {
+        val hash = Seguridad.hash(clave)
+        return usuarios().firstOrNull { it.correo.equals(correo.trim(), ignoreCase = true) && it.claveHash == hash }
+    }
+
+    /**
+     * Carga los usuarios y un conjunto pequeño de datos locales ficticios para probar la app
+     * (organizaciones, contactos, eventos, oportunidades, seguimientos, propuestas e historial).
+     * Las fechas son relativas a hoy para que se vean alertas. Cuando la app logra conectarse con los
+     * microservicios, la sincronización reemplaza estos datos por los del servidor.
+     */
     suspend fun cargar(dao: AppDao) {
         val ahora = Fechas.ahora()
         val hoy = Fechas.hoy()
         fun d(dias: Int): String = Fechas.sumarDias(hoy, dias)
 
-        // ---------- Usuarios ficticios ----------
-        val comercial = dao.insertarUsuario(
-            UsuarioEntity(
-                nombre = "Ejecutivo Demo", correo = "comercial@ejemplo.com",
-                claveHash = Seguridad.hash("123456"), perfil = Perfil.COMERCIAL,
-                area = "Convenios corporativos", zona = "Región Metropolitana",
-                fechaCreacion = ahora, fechaActualizacion = ahora
-            )
-        )
-        val supervisor = dao.insertarUsuario(
-            UsuarioEntity(
-                nombre = "Supervisora Demo", correo = "supervisor@ejemplo.com",
-                claveHash = Seguridad.hash("123456"), perfil = Perfil.SUPERVISOR,
-                area = "Supervisión comercial", zona = "Región Metropolitana",
-                fechaCreacion = ahora, fechaActualizacion = ahora
-            )
-        )
-        dao.insertarUsuario(
-            UsuarioEntity(
-                nombre = "Marketing Demo", correo = "marketing@ejemplo.com",
-                claveHash = Seguridad.hash("123456"), perfil = Perfil.MARKETING,
-                area = "Comunicaciones", zona = "Valparaíso",
-                fechaCreacion = ahora, fechaActualizacion = ahora
-            )
-        )
+        val usuarios = usuarios()
+        val comercial = usuarios[0].id
+        val supervisor = usuarios[1].id
+
+        val organizaciones = mutableListOf<OrganizacionEntity>()
+        val contactos = mutableListOf<ContactoEntity>()
+        val eventos = mutableListOf<EventoEntity>()
+        val oportunidades = mutableListOf<OportunidadEntity>()
+        val seguimientos = mutableListOf<SeguimientoEntity>()
+        val propuestas = mutableListOf<PropuestaEntity>()
+        val historial = mutableListOf<HistorialEntity>()
+
+        // Cada "insertar" asigna ids 1, 2, 3... en el orden de creación (igual que el servidor)
+        fun insertarOrganizacion(e: OrganizacionEntity): Long = (organizaciones.size + 1L).also { organizaciones += e.copy(id = it) }
+        fun insertarContacto(e: ContactoEntity): Long = (contactos.size + 1L).also { contactos += e.copy(id = it) }
+        fun insertarEvento(e: EventoEntity): Long = (eventos.size + 1L).also { eventos += e.copy(id = it) }
+        fun insertarOportunidad(e: OportunidadEntity): Long = (oportunidades.size + 1L).also { oportunidades += e.copy(id = it) }
+        fun insertarSeguimiento(e: SeguimientoEntity): Long = (seguimientos.size + 1L).also { seguimientos += e.copy(id = it) }
+        fun insertarPropuesta(e: PropuestaEntity): Long = (propuestas.size + 1L).also { propuestas += e.copy(id = it) }
+        fun insertarHistorial(e: HistorialEntity): Long = (historial.size + 1L).also { historial += e.copy(id = it) }
 
         // ---------- Organizaciones ficticias ----------
-        val org1 = dao.insertarOrganizacion(
+        val org1 = insertarOrganizacion(
             OrganizacionEntity(
                 nombre = "Clínica Dental Demo Norte", tipo = TipoOrganizacion.EMPRESA,
                 rubro = "Salud dental", comuna = "Puente Alto", region = "Región Metropolitana",
@@ -51,7 +85,7 @@ object SeedData {
                 observaciones = "Registro ficticio"
             )
         )
-        val org2 = dao.insertarOrganizacion(
+        val org2 = insertarOrganizacion(
             OrganizacionEntity(
                 nombre = "Municipalidad Demo", tipo = TipoOrganizacion.MUNICIPALIDAD,
                 rubro = "Gobierno local", comuna = "Maipú", region = "Región Metropolitana",
@@ -59,7 +93,7 @@ object SeedData {
                 observaciones = "Registro ficticio"
             )
         )
-        val org3 = dao.insertarOrganizacion(
+        val org3 = insertarOrganizacion(
             OrganizacionEntity(
                 nombre = "Servicios Automotrices Demo Ltda.", tipo = TipoOrganizacion.EMPRESA,
                 rubro = "Servicios automotrices", comuna = "Santiago", region = "Región Metropolitana",
@@ -67,7 +101,7 @@ object SeedData {
                 observaciones = "Registro ficticio"
             )
         )
-        val org4 = dao.insertarOrganizacion(
+        val org4 = insertarOrganizacion(
             OrganizacionEntity(
                 nombre = "Fundación Educativa Demo", tipo = TipoOrganizacion.ASOCIACION,
                 rubro = "Educación", comuna = "Concepción", region = "Biobío",
@@ -77,7 +111,7 @@ object SeedData {
         )
 
         // ---------- Contactos ficticios ----------
-        val c1 = dao.insertarContacto(
+        val c1 = insertarContacto(
             ContactoEntity(
                 nombre = "Contacto Demo A", organizacionId = org1, cargo = "Coordinadora de bienestar",
                 area = AreaContacto.BIENESTAR, correo = "contacto.a@ejemplo.com",
@@ -85,7 +119,7 @@ object SeedData {
                 fechaUltimoContacto = null, observaciones = ""
             )
         )
-        val c2 = dao.insertarContacto(
+        val c2 = insertarContacto(
             ContactoEntity(
                 nombre = "Contacto Demo B", organizacionId = org2, cargo = "Jefa de desarrollo comunitario",
                 area = AreaContacto.EVENTOS, correo = "contacto.b@ejemplo.com",
@@ -93,7 +127,7 @@ object SeedData {
                 fechaUltimoContacto = null, observaciones = ""
             )
         )
-        val c3 = dao.insertarContacto(
+        val c3 = insertarContacto(
             ContactoEntity(
                 nombre = "Contacto Demo C", organizacionId = org3, cargo = "Encargado de recursos humanos",
                 area = AreaContacto.RECURSOS_HUMANOS, correo = "contacto.c@ejemplo.com",
@@ -101,7 +135,7 @@ object SeedData {
                 fechaUltimoContacto = null, observaciones = ""
             )
         )
-        val c4 = dao.insertarContacto(
+        val c4 = insertarContacto(
             ContactoEntity(
                 nombre = "Contacto Demo D", organizacionId = org4, cargo = "Coordinador de actividades",
                 area = AreaContacto.EVENTOS, correo = "contacto.d@ejemplo.com",
@@ -111,7 +145,7 @@ object SeedData {
         )
 
         // ---------- Eventos ficticios ----------
-        val e1 = dao.insertarEvento(
+        val e1 = insertarEvento(
             EventoEntity(
                 nombre = "Feria de beneficios demo", tipo = TipoOportunidad.FERIA_EMPRESARIAL,
                 descripcion = "Feria ficticia de convenios para trabajadores",
@@ -124,7 +158,7 @@ object SeedData {
                 costoReferencial = 150000, espaciosDisponibles = 4, observaciones = "Dato ficticio"
             )
         )
-        val e2 = dao.insertarEvento(
+        val e2 = insertarEvento(
             EventoEntity(
                 nombre = "Jornada municipal de salud demo", tipo = TipoOportunidad.JORNADA_BENEFICIOS,
                 descripcion = "Jornada ficticia de beneficios para vecinos",
@@ -136,7 +170,7 @@ object SeedData {
                 costoReferencial = 80000, espaciosDisponibles = 6, observaciones = "Dato ficticio"
             )
         )
-        val e3 = dao.insertarEvento(
+        val e3 = insertarEvento(
             EventoEntity(
                 nombre = "Actividad de trabajadores demo", tipo = TipoOportunidad.ACTIVIDAD_TRABAJADORES,
                 descripcion = "Actividad ficticia de bienestar",
@@ -148,7 +182,7 @@ object SeedData {
                 costoReferencial = 60000, espaciosDisponibles = 2, observaciones = "Dato ficticio"
             )
         )
-        val e4 = dao.insertarEvento(
+        val e4 = insertarEvento(
             EventoEntity(
                 nombre = "Feria institucional demo", tipo = TipoOportunidad.FERIA_INSTITUCIONAL,
                 descripcion = "Feria ficticia institucional",
@@ -160,7 +194,7 @@ object SeedData {
                 costoReferencial = 120000, espaciosDisponibles = 5, observaciones = "Dato ficticio"
             )
         )
-        val e5 = dao.insertarEvento(
+        val e5 = insertarEvento(
             EventoEntity(
                 nombre = "Evento corporativo demo finalizado", tipo = TipoOportunidad.EVENTO_CORPORATIVO,
                 descripcion = "Evento ficticio ya realizado",
@@ -174,7 +208,7 @@ object SeedData {
         )
 
         // ---------- Oportunidades ficticias ----------
-        val o1 = dao.guardarOportunidad(
+        val o1 = insertarOportunidad(
             OportunidadEntity(
                 nombre = "Stand de convenios en feria de beneficios", tipo = TipoOportunidad.FERIA_EMPRESARIAL,
                 descripcion = "Evaluar stand para ofrecer convenio dental", fuenteInformacion = "Sitio web ficticio",
@@ -184,7 +218,7 @@ object SeedData {
                 fechaUltimaActualizacion = ahora, observaciones = "Interés inicial", creadoPorId = comercial
             )
         )
-        val o2 = dao.guardarOportunidad(
+        val o2 = insertarOportunidad(
             OportunidadEntity(
                 nombre = "Participación en jornada municipal", tipo = TipoOportunidad.ACTIVIDAD_MUNICIPAL,
                 descripcion = "Presentar propuesta de participación", fuenteInformacion = "Redes sociales ficticias",
@@ -194,7 +228,7 @@ object SeedData {
                 fechaUltimaActualizacion = ahora, observaciones = "", creadoPorId = comercial
             )
         )
-        val o3 = dao.guardarOportunidad(
+        val o3 = insertarOportunidad(
             OportunidadEntity(
                 nombre = "Actividad de bienestar para trabajadores", tipo = TipoOportunidad.ACTIVIDAD_TRABAJADORES,
                 descripcion = "Detectada con poca anticipación", fuenteInformacion = "Referencia ficticia",
@@ -204,7 +238,7 @@ object SeedData {
                 fechaUltimaActualizacion = ahora, observaciones = "Sin responsable asignado", creadoPorId = comercial
             )
         )
-        val o4 = dao.guardarOportunidad(
+        val o4 = insertarOportunidad(
             OportunidadEntity(
                 nombre = "Feria institucional en Concepción", tipo = TipoOportunidad.FERIA_INSTITUCIONAL,
                 descripcion = "Participación confirmada en feria", fuenteInformacion = "Correo ficticio",
@@ -214,7 +248,7 @@ object SeedData {
                 fechaUltimaActualizacion = ahora, observaciones = "", creadoPorId = supervisor
             )
         )
-        val o5 = dao.guardarOportunidad(
+        val o5 = insertarOportunidad(
             OportunidadEntity(
                 nombre = "Evento corporativo finalizado", tipo = TipoOportunidad.EVENTO_CORPORATIVO,
                 descripcion = "Oportunidad cerrada por fecha", fuenteInformacion = "Contacto directo ficticio",
@@ -224,7 +258,7 @@ object SeedData {
                 fechaUltimaActualizacion = ahora, observaciones = "Descartada", creadoPorId = comercial
             )
         )
-        val o6 = dao.guardarOportunidad(
+        val o6 = insertarOportunidad(
             OportunidadEntity(
                 nombre = "Activación comercial de convenios", tipo = TipoOportunidad.ACTIVACION_COMERCIAL,
                 descripcion = "Activación en terreno", fuenteInformacion = "Comunicación comercial ficticia",
@@ -236,7 +270,7 @@ object SeedData {
         )
 
         // ---------- Seguimientos ----------
-        dao.insertarSeguimiento(
+        insertarSeguimiento(
             SeguimientoEntity(
                 oportunidadId = o1, tipoAccion = TipoAccion.INVESTIGACION_INICIAL, fecha = d(-14), hora = "10:00",
                 resultado = "Evento confirmado en fuentes públicas ficticias", proximaAccion = "Primer contacto",
@@ -244,35 +278,35 @@ object SeedData {
             )
         )
         // Último seguimiento con fecha vencida: genera alerta de seguimiento atrasado.
-        dao.insertarSeguimiento(
+        insertarSeguimiento(
             SeguimientoEntity(
                 oportunidadId = o1, tipoAccion = TipoAccion.PRIMER_CONTACTO, fecha = d(-12), hora = "11:30",
                 resultado = "Contacto inicial sin respuesta", proximaAccion = "Llamada de seguimiento",
                 fechaProximoSeguimiento = d(-3), observaciones = "", usuarioId = comercial
             )
         )
-        dao.insertarSeguimiento(
+        insertarSeguimiento(
             SeguimientoEntity(
                 oportunidadId = o2, tipoAccion = TipoAccion.ENVIO_PROPUESTA, fecha = d(-5), hora = "09:00",
                 resultado = "Propuesta enviada", proximaAccion = "Confirmar recepción",
                 fechaProximoSeguimiento = d(3), observaciones = "", usuarioId = comercial
             )
         )
-        dao.insertarSeguimiento(
+        insertarSeguimiento(
             SeguimientoEntity(
                 oportunidadId = o4, tipoAccion = TipoAccion.RECEPCION_RESPUESTA, fecha = d(-3), hora = "15:00",
                 resultado = "Participación confirmada", proximaAccion = "Coordinar stand",
                 fechaProximoSeguimiento = d(5), observaciones = "", usuarioId = supervisor
             )
         )
-        dao.insertarSeguimiento(
+        insertarSeguimiento(
             SeguimientoEntity(
                 oportunidadId = o6, tipoAccion = TipoAccion.LLAMADA, fecha = d(-1), hora = "16:00",
                 resultado = "Solicitud de condiciones", proximaAccion = "Revisar respuesta",
                 fechaProximoSeguimiento = d(2), observaciones = "", usuarioId = comercial
             )
         )
-        dao.insertarSeguimiento(
+        insertarSeguimiento(
             SeguimientoEntity(
                 oportunidadId = o5, tipoAccion = TipoAccion.CIERRE, fecha = d(-30), hora = "17:00",
                 resultado = "Oportunidad descartada por fecha", proximaAccion = "",
@@ -281,7 +315,7 @@ object SeedData {
         )
 
         // ---------- Propuestas ----------
-        dao.insertarPropuesta(
+        insertarPropuesta(
             PropuestaEntity(
                 oportunidadId = o2, fechaEnvio = d(-5),
                 descripcion = "Convenio con stand y charla informativa (ficticio)",
@@ -289,7 +323,7 @@ object SeedData {
                 respondida = false
             )
         )
-        dao.insertarPropuesta(
+        insertarPropuesta(
             PropuestaEntity(
                 oportunidadId = o6, fechaEnvio = d(-1),
                 descripcion = "Activación con atención en terreno (ficticia)",
@@ -297,7 +331,7 @@ object SeedData {
                 respondida = false
             )
         )
-        dao.insertarPropuesta(
+        insertarPropuesta(
             PropuestaEntity(
                 oportunidadId = o4, fechaEnvio = d(-20),
                 descripcion = "Participación institucional básica (ficticia)",
@@ -308,12 +342,21 @@ object SeedData {
 
         // ---------- Historial inicial ----------
         listOf(o1, o2, o3, o4, o5, o6).forEach { id ->
-            dao.insertarHistorial(
+            insertarHistorial(
                 HistorialEntity(
                     oportunidadId = id, fecha = ahora, tipo = "CREACION",
                     descripcion = "Oportunidad creada (dato ficticio)", usuarioId = comercial
                 )
             )
         }
+
+        dao.cargarUsuarios(usuarios)
+        dao.cargarOrganizaciones(organizaciones)
+        dao.cargarContactos(contactos)
+        dao.cargarEventos(eventos)
+        dao.cargarOportunidades(oportunidades)
+        dao.cargarSeguimientos(seguimientos)
+        dao.cargarPropuestas(propuestas)
+        dao.cargarHistorial(historial)
     }
 }

@@ -1,6 +1,9 @@
 package com.example.myapplication.domain
 
 import com.example.myapplication.data.AreaContacto
+import com.example.myapplication.data.ContactoEntity
+import com.example.myapplication.data.EventoEntity
+import com.example.myapplication.data.OrganizacionEntity
 import com.example.myapplication.data.EstadoOportunidad
 import com.example.myapplication.data.MedioContacto
 import com.example.myapplication.data.Prioridad
@@ -101,5 +104,39 @@ data class DatosResultado(
     val inscripciones: String = "0",
     val observaciones: String = "",
     val evaluacion: String = "",
-    val aprendizajes: String = ""
+    val aprendizajes: String = "",
+    /** Si es true, al guardar el resultado la oportunidad pasa a "Activación realizada" (cerrada). */
+    val cerrar: Boolean = false
+)
+
+/** Condiciones de participación que se coordinan con el organizador (módulo de activaciones). */
+data class DatosCondiciones(
+    val eventoId: Long,
+    val fechaInicio: String = Fechas.hoy(),
+    val fechaTermino: String = Fechas.hoy(),
+    val espacios: String = "",
+    val costo: String = "0",
+    val requisitos: String = "",
+    val condiciones: String = ""
+)
+
+// ---------- Conversión de una entidad guardada a los datos del formulario (para editar) ----------
+
+fun EventoEntity.aDatos() = DatosEvento(
+    nombre = nombre, tipo = tipo, descripcion = descripcion, fechaInicio = fechaInicio,
+    fechaTermino = fechaTermino, horario = horario, ubicacion = ubicacion, comuna = comuna,
+    region = region, organizacionId = organizacionId, publicoEsperado = publicoEsperado,
+    publicoObjetivo = publicoObjetivo, asistentes = cantidadAsistentes.toString(),
+    condiciones = condicionesParticipacion, requisitos = requisitos, costo = costoReferencial.toString(),
+    espacios = espaciosDisponibles.toString(), observaciones = observaciones
+)
+
+fun OrganizacionEntity.aDatos() = DatosOrganizacion(
+    nombre = nombre, tipo = tipo, rubro = rubro, comuna = comuna, region = region,
+    sitioWeb = sitioWeb, publicoAsociado = publicoAsociado, observaciones = observaciones
+)
+
+fun ContactoEntity.aDatos() = DatosContacto(
+    nombre = nombre, organizacionId = organizacionId, cargo = cargo, area = area, correo = correo,
+    telefono = telefono, medio = medioPreferido, observaciones = observaciones
 )

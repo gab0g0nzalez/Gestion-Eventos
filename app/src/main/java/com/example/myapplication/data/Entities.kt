@@ -140,3 +140,15 @@ data class ResultadoEntity(
     val evaluacion: String,
     val aprendizajes: String
 )
+
+/** Foto o documento adjunto a una oportunidad (evidencia de la activación). El archivo vive en el servidor. */
+@Entity(tableName = "evidencias")
+data class EvidenciaEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val oportunidadId: Long,
+    val nombreArchivo: String,
+    val tipoContenido: String,
+    val tamano: Long,
+    val fecha: String,
+    val usuarioId: Long?
+)

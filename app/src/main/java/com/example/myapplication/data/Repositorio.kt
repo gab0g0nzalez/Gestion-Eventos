@@ -1,31 +1,85 @@
 package com.example.myapplication.data
 
 import android.content.Context
-import android.content.SharedPreferences
+import com.example.myapplication.data.remote.ErroresRed
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import com.example.myapplication.data.remote.EventosApi
+import com.example.myapplication.data.remote.LoginRequest
+import com.example.myapplication.data.remote.OportunidadesApi
+import com.example.myapplication.data.remote.RegistroRequest
+import com.example.myapplication.data.remote.RespuestaRequest
+import com.example.myapplication.data.remote.ServiciosRemotos
+import com.example.myapplication.data.remote.UsuariosApi
 import com.example.myapplication.domain.Alerta
 import com.example.myapplication.domain.Alertas
 import com.example.myapplication.domain.Fechas
-import com.example.myapplication.domain.Seguridad
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** Resultado de un intento de eliminación: se bloquea si otros registros dependen del elemento. */
+sealed interface Eliminacion {
+    data object Realizada : Eliminacion
+    data class Bloqueada(val motivo: String) : Eliminacion
+}
+
+/** Resultado de iniciar sesión o registrarse contra usuarios-service. */
+sealed interface ResultadoAuth {
+    data object Ok : ResultadoAuth
+    data object CredencialesInvalidas : ResultadoAuth
+    data object CorreoDuplicado : ResultadoAuth
+    data class ErrorRed(val mensaje: String) : ResultadoAuth
+}
 
 /**
- * Punto único de acceso a datos. Los ViewModels no hablan directamente con el DAO.
- * La sesión se guarda en SharedPreferences (solo el id del usuario, nunca la clave).
+ * Punto único de acceso a datos. Los ViewModels no hablan directamente con Retrofit ni con Room.
+ *
+ * - La fuente de verdad son los microservicios (usuarios, eventos y oportunidades).
+ * - Room funciona como caché: la UI siempre observa Room y [sincronizar] la refresca desde el servidor,
+ *   tras cada escritura y cada pocos segundos mientras la app está abierta (casi tiempo real).
+ * - Si una operación falla, se publica un mensaje en [mensajes] y la app sigue mostrando la caché.
  */
-class Repositorio private constructor(
+class Repositorio(
     private val dao: AppDao,
-    private val prefs: SharedPreferences
+    private val usuariosApi: UsuariosApi,
+    private val eventosApi: EventosApi,
+    private val oportunidadesApi: OportunidadesApi,
+    private val sesion: SesionStore
 ) {
-    private val sesionId = MutableStateFlow(prefs.getLong(CLAVE_SESION, -1L))
+    private val sesionId = MutableStateFlow(sesion.leer())
+    private val candado = Mutex()
+
+    private val _mensajes = MutableSharedFlow<String>(extraBufferCapacity = 16)
+
+    /** Errores de red o del servidor para mostrar al usuario (Toast/Snackbar). */
+    val mensajes: SharedFlow<String> = _mensajes.asSharedFlow()
+
+    private val _serviciosSinConexion = MutableStateFlow<List<String>>(emptyList())
+
+    /** Servicios que no respondieron en la última sincronización (con el motivo), para avisar al usuario. */
+    val serviciosSinConexion: StateFlow<List<String>> = _serviciosSinConexion.asStateFlow()
+
+    private val _conectado = MutableStateFlow(true)
+
+    /** false cuando la última sincronización no pudo comunicarse con los servicios. */
+    val conectado: StateFlow<Boolean> = _conectado.asStateFlow()
 
     companion object {
         private const val PREFS = "sesion_crm"
-        private const val CLAVE_SESION = "usuario_id"
 
         @Volatile
         private var instancia: Repositorio? = null
@@ -41,9 +95,93 @@ class Repositorio private constructor(
             val app = context.applicationContext
             return Repositorio(
                 AppDatabase.obtener(app).appDao(),
-                app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                ServiciosRemotos.usuarios,
+                ServiciosRemotos.eventos,
+                ServiciosRemotos.oportunidades,
+                SharedPrefsSesionStore(app.getSharedPreferences(PREFS, Context.MODE_PRIVATE))
             )
         }
+    }
+
+    /**
+     * Carga los datos de demostración (SeedData) cuando la caché está vacía o no tiene oportunidades,
+     * para poder probar la app sin servidor. Si los microservicios responden, la sincronización los reemplaza.
+     */
+    suspend fun sembrarSiVacio() {
+        if (dao.contarUsuarios() == 0 || dao.contarOportunidades() == 0) SeedData.cargar(dao)
+    }
+
+    // ---------- Sincronización ----------
+
+    /**
+     * Descarga los datos de cada microservicio y reemplaza esa parte de la caché. Los tres servicios se
+     * consultan por separado: si uno no responde, los otros se actualizan igual y [serviciosSinConexion]
+     * dice cuál falló. Devuelve true solo si respondieron los tres.
+     */
+    suspend fun sincronizar(): Boolean = candado.withLock {
+        val fallos = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+        suspend fun intentar(nombre: String, bloque: suspend () -> Unit) {
+            try {
+                bloque()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fallos += "$nombre (${ErroresRed.mensaje(e)})"
+            }
+        }
+
+        coroutineScope {
+            val usuarios = async {
+                intentar("usuarios-service") {
+                    dao.reemplazarUsuarios(usuariosApi.listar().map { it.aEntidad() })
+                }
+            }
+            val catalogo = async {
+                intentar("eventos-service") {
+                    coroutineScope {
+                        val organizaciones = async { eventosApi.organizaciones() }
+                        val eventos = async { eventosApi.eventos() }
+                        val contactos = async { eventosApi.contactos() }
+                        dao.reemplazarCatalogo(organizaciones.await(), eventos.await(), contactos.await())
+                    }
+                }
+            }
+            val gestion = async {
+                intentar("oportunidades-service") {
+                    coroutineScope {
+                        val oportunidades = async { oportunidadesApi.oportunidades() }
+                        val seguimientos = async { oportunidadesApi.seguimientos() }
+                        val propuestas = async { oportunidadesApi.propuestas() }
+                        val historial = async { oportunidadesApi.historial() }
+                        val resultados = async { oportunidadesApi.resultados() }
+                        val evidencias = async { oportunidadesApi.evidencias() }
+                        dao.reemplazarGestion(
+                            oportunidades.await(), seguimientos.await(), propuestas.await(),
+                            historial.await(), resultados.await(), evidencias.await()
+                        )
+                    }
+                }
+            }
+            usuarios.await(); catalogo.await(); gestion.await()
+        }
+        _serviciosSinConexion.value = fallos.toList()
+        _conectado.value = fallos.isEmpty()
+        fallos.isEmpty()
+    }
+
+    /** Ejecuta una llamada remota; si falla, avisa al usuario y devuelve null. Tras un éxito refresca la caché. */
+    private suspend fun <T> escribir(llamada: suspend () -> T): T? {
+        val resultado = try {
+            llamada()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _mensajes.tryEmit(ErroresRed.mensaje(e))
+            return null
+        }
+        sincronizar()
+        return resultado
     }
 
     // ---------- Sesión ----------
@@ -53,55 +191,54 @@ class Repositorio private constructor(
     fun usuarioActual(): Flow<UsuarioEntity?> =
         sesionId.flatMapLatest { id -> if (id < 0) flowOf(null) else dao.observarUsuario(id) }
 
-    suspend fun iniciarSesion(correo: String, clave: String): Boolean {
-        val usuario = dao.buscarUsuarioPorCorreo(correo.trim()) ?: return false
-        if (!usuario.activo || usuario.claveHash != Seguridad.hash(clave)) return false
-        abrirSesion(usuario.id)
-        return true
+    suspend fun iniciarSesion(correo: String, clave: String): ResultadoAuth = try {
+        val usuario = usuariosApi.login(LoginRequest(correo.trim(), clave))
+        entrar(usuario.aEntidad())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        when {
+            e is retrofit2.HttpException && e.code() == 401 -> ResultadoAuth.CredencialesInvalidas
+            // Sin conexión con el servidor: se permite entrar con los usuarios de demostración
+            e is java.io.IOException -> SeedData.buscar(correo, clave)?.let { entrar(it) }
+                ?: ResultadoAuth.ErrorRed(ErroresRed.mensaje(e))
+            else -> ResultadoAuth.ErrorRed(ErroresRed.mensaje(e))
+        }
     }
 
-    /** Devuelve false si el correo ya está registrado. */
     suspend fun registrarUsuario(
         nombre: String,
         correo: String,
         clave: String,
         area: String,
         zona: String
-    ): Boolean {
-        if (dao.buscarUsuarioPorCorreo(correo.trim()) != null) return false
-        val ahora = Fechas.ahora()
-        val id = dao.insertarUsuario(
-            UsuarioEntity(
-                nombre = nombre.trim(),
-                correo = correo.trim(),
-                claveHash = Seguridad.hash(clave),
-                area = area.trim(),
-                zona = zona.trim(),
-                fechaCreacion = ahora,
-                fechaActualizacion = ahora
-            )
-        )
-        abrirSesion(id)
-        return true
+    ): ResultadoAuth = try {
+        val usuario = usuariosApi.registro(RegistroRequest(nombre.trim(), correo.trim(), clave, area.trim(), zona.trim()))
+        entrar(usuario.aEntidad())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        if (ErroresRed.esConflicto(e)) ResultadoAuth.CorreoDuplicado
+        else ResultadoAuth.ErrorRed(ErroresRed.mensaje(e))
+    }
+
+    /** Guarda al usuario en la caché antes de abrir la sesión para que el perfil se vea de inmediato. */
+    private suspend fun entrar(usuario: UsuarioEntity): ResultadoAuth {
+        dao.cargarUsuarios(listOf(usuario))
+        sesion.guardar(usuario.id)
+        sesionId.value = usuario.id
+        sincronizar()
+        return ResultadoAuth.Ok
     }
 
     fun cerrarSesion() {
-        prefs.edit().remove(CLAVE_SESION).apply()
+        sesion.borrar()
         sesionId.value = -1L
-    }
-
-    private fun abrirSesion(id: Long) {
-        prefs.edit().putLong(CLAVE_SESION, id).apply()
-        sesionId.value = id
     }
 
     fun usuarioSesionId(): Long? = sesionId.value.takeIf { it >= 0 }
 
-    // ---------- Datos de referencia ----------
-
-    suspend fun sembrarSiVacio() {
-        if (dao.contarUsuarios() == 0) SeedData.cargar(dao)
-    }
+    // ---------- Lectura desde la caché ----------
 
     fun observarUsuarios(): Flow<List<UsuarioEntity>> = dao.observarUsuarios()
     fun observarEventos(): Flow<List<EventoEntity>> = dao.observarEventos()
@@ -110,75 +247,10 @@ class Repositorio private constructor(
 
     suspend fun obtenerEvento(id: Long): EventoEntity? = dao.obtenerEvento(id)
 
-    suspend fun guardarEvento(evento: EventoEntity): Long = dao.insertarEvento(evento)
-
-    suspend fun guardarOrganizacion(organizacion: OrganizacionEntity): Long =
-        dao.insertarOrganizacion(organizacion)
-
-    suspend fun guardarContacto(contacto: ContactoEntity): Long = dao.insertarContacto(contacto)
-
-    // ---------- Oportunidades ----------
-
     fun observarResumenOportunidades(): Flow<List<OportunidadResumen>> = dao.observarResumen()
-
     fun observarOportunidadesEntidades(): Flow<List<OportunidadEntity>> = dao.observarTodasOportunidades()
-
     fun observarOportunidad(id: Long): Flow<OportunidadEntity?> = dao.observarOportunidad(id)
-
     suspend fun obtenerOportunidad(id: Long): OportunidadEntity? = dao.obtenerOportunidad(id)
-
-    suspend fun crearOportunidad(oportunidad: OportunidadEntity, usuarioId: Long?): Long {
-        val id = dao.guardarOportunidad(oportunidad)
-        registrarHistorial(id, "CREACION", "Oportunidad creada", usuarioId)
-        return id
-    }
-
-    suspend fun editarOportunidad(oportunidad: OportunidadEntity, usuarioId: Long?) {
-        dao.guardarOportunidad(oportunidad)
-        registrarHistorial(oportunidad.id, "EDICION", "Datos generales actualizados", usuarioId)
-    }
-
-    suspend fun cambiarEstado(id: Long, nuevo: EstadoOportunidad, usuarioId: Long?) {
-        modificarOportunidad(id, usuarioId) { actual ->
-            if (actual.estado == nuevo) null
-            else "Estado: ${actual.estado.etiqueta} → ${nuevo.etiqueta}" to actual.copy(estado = nuevo)
-        }
-    }
-
-    suspend fun cambiarPrioridad(id: Long, nueva: Prioridad, usuarioId: Long?) {
-        modificarOportunidad(id, usuarioId) { actual ->
-            if (actual.prioridad == nueva) null
-            else "Prioridad: ${actual.prioridad.etiqueta} → ${nueva.etiqueta}" to actual.copy(prioridad = nueva)
-        }
-    }
-
-    suspend fun asignarResponsable(id: Long, responsableId: Long?, usuarioId: Long?) {
-        modificarOportunidad(id, usuarioId) { actual ->
-            if (actual.responsableId == responsableId) {
-                null
-            } else {
-                "Responsable reasignado" to actual.copy(responsableId = responsableId)
-            }
-        }
-    }
-
-    /**
-     * Aplica un cambio sobre la oportunidad y, si hubo cambio real, lo deja en el historial.
-     * El lambda devuelve null si no hay nada que cambiar.
-     */
-    private suspend fun modificarOportunidad(
-        id: Long,
-        usuarioId: Long?,
-        cambio: (OportunidadEntity) -> Pair<String, OportunidadEntity>?
-    ) {
-        val actual = dao.obtenerOportunidad(id) ?: return
-        val resultado = cambio(actual) ?: return
-        val (descripcion, nueva) = resultado
-        dao.guardarOportunidad(nueva.copy(fechaUltimaActualizacion = Fechas.ahora()))
-        registrarHistorial(id, "ESTADO", descripcion, usuarioId)
-    }
-
-    // ---------- Seguimientos, propuestas y resultados ----------
 
     fun observarSeguimientos(oportunidadId: Long): Flow<List<SeguimientoEntity>> =
         dao.observarSeguimientos(oportunidadId)
@@ -189,73 +261,101 @@ class Repositorio private constructor(
     fun observarHistorial(oportunidadId: Long): Flow<List<HistorialEntity>> =
         dao.observarHistorial(oportunidadId)
 
-    fun observarResultado(oportunidadId: Long): Flow<ResultadoEntity?> =
-        dao.observarResultado(oportunidadId)
+    fun observarResultado(oportunidadId: Long): Flow<ResultadoEntity?> = dao.observarResultado(oportunidadId)
 
-    suspend fun registrarSeguimiento(seguimiento: SeguimientoEntity, usuarioId: Long?): Long {
-        val id = dao.insertarSeguimiento(seguimiento.copy(usuarioId = usuarioId))
-        dao.obtenerOportunidad(seguimiento.oportunidadId)?.let { oportunidad ->
-            dao.guardarOportunidad(oportunidad.copy(fechaUltimaActualizacion = Fechas.ahora()))
-            oportunidad.contactoId?.let { dao.actualizarUltimoContacto(it, seguimiento.fecha) }
-        }
-        registrarHistorial(
-            seguimiento.oportunidadId,
-            "SEGUIMIENTO",
-            "${seguimiento.tipoAccion.etiqueta}: ${seguimiento.resultado}",
-            usuarioId
-        )
-        return id
+    fun observarEvidencias(oportunidadId: Long): Flow<List<EvidenciaEntity>> = dao.observarEvidencias(oportunidadId)
+
+    // ---------- Catálogos: crear y editar (id 0 = nuevo) ----------
+
+    /** Devuelve true si el servidor guardó el evento. */
+    suspend fun guardarEvento(evento: EventoEntity): Boolean = escribir {
+        if (evento.id == 0L) eventosApi.crearEvento(evento) else eventosApi.actualizarEvento(evento.id, evento)
+    } != null
+
+    suspend fun guardarOrganizacion(organizacion: OrganizacionEntity): Boolean = escribir {
+        if (organizacion.id == 0L) eventosApi.crearOrganizacion(organizacion)
+        else eventosApi.actualizarOrganizacion(organizacion.id, organizacion)
+    } != null
+
+    suspend fun guardarContacto(contacto: ContactoEntity): Boolean = escribir {
+        if (contacto.id == 0L) eventosApi.crearContacto(contacto) else eventosApi.actualizarContacto(contacto.id, contacto)
+    } != null
+
+    // ---------- Oportunidades ----------
+
+    /** Devuelve el id asignado por el servidor, o null si no se pudo crear. */
+    suspend fun crearOportunidad(oportunidad: OportunidadEntity, usuarioId: Long?): Long? =
+        escribir { oportunidadesApi.crear(oportunidad, usuarioId) }?.id
+
+    suspend fun editarOportunidad(oportunidad: OportunidadEntity, usuarioId: Long?): Boolean =
+        escribir { oportunidadesApi.actualizar(oportunidad.id, oportunidad, usuarioId) } != null
+
+    suspend fun cambiarEstado(id: Long, nuevo: EstadoOportunidad, usuarioId: Long?) {
+        escribir { oportunidadesApi.cambiarEstado(id, nuevo, usuarioId) }
     }
 
-    suspend fun registrarPropuesta(propuesta: PropuestaEntity, usuarioId: Long?): Long {
-        val id = dao.insertarPropuesta(propuesta)
-        modificarOportunidad(propuesta.oportunidadId, usuarioId) { actual ->
-            "Propuesta enviada (${propuesta.fechaEnvio})" to
-                actual.copy(estado = EstadoOportunidad.PROPUESTA_ENVIADA)
-        }
-        return id
+    suspend fun cambiarPrioridad(id: Long, nueva: Prioridad, usuarioId: Long?) {
+        escribir { oportunidadesApi.cambiarPrioridad(id, nueva, usuarioId) }
     }
 
-    suspend fun registrarRespuestaPropuesta(
-        propuesta: PropuestaEntity,
-        respuesta: String,
-        usuarioId: Long?
-    ) {
-        dao.responderPropuesta(propuesta.id, respuesta)
-        registrarHistorial(
-            propuesta.oportunidadId,
-            "PROPUESTA",
-            "Respuesta a propuesta: $respuesta",
-            usuarioId
-        )
+    suspend fun asignarResponsable(id: Long, responsableId: Long?, usuarioId: Long?) {
+        escribir { oportunidadesApi.asignarResponsable(id, responsableId, usuarioId) }
     }
 
-    suspend fun guardarResultado(resultado: ResultadoEntity, usuarioId: Long?) {
-        dao.guardarResultado(resultado)
-        registrarHistorial(
-            resultado.oportunidadId,
-            "RESULTADO",
-            "Resultado registrado: ${resultado.estadoFinal}",
-            usuarioId
-        )
+    // ---------- Seguimientos, propuestas y resultados ----------
+
+    suspend fun registrarSeguimiento(seguimiento: SeguimientoEntity, usuarioId: Long?): Boolean =
+        escribir { oportunidadesApi.registrarSeguimiento(seguimiento.oportunidadId, seguimiento, usuarioId) } != null
+
+    suspend fun registrarPropuesta(propuesta: PropuestaEntity, usuarioId: Long?): Boolean =
+        escribir { oportunidadesApi.registrarPropuesta(propuesta.oportunidadId, propuesta, usuarioId) } != null
+
+    suspend fun registrarRespuestaPropuesta(propuesta: PropuestaEntity, respuesta: String, usuarioId: Long?) {
+        escribir { oportunidadesApi.responderPropuesta(propuesta.id, RespuestaRequest(respuesta), usuarioId) }
     }
 
-    private suspend fun registrarHistorial(
+    suspend fun guardarResultado(resultado: ResultadoEntity, usuarioId: Long?): Boolean =
+        escribir { oportunidadesApi.guardarResultado(resultado.oportunidadId, resultado, usuarioId) } != null
+
+    // ---------- Evidencias (fotos y documentos) ----------
+
+    /** Sube un archivo al servidor. Devuelve true si quedó guardado. */
+    suspend fun adjuntarEvidencia(
         oportunidadId: Long,
-        tipo: String,
-        descripcion: String,
+        nombre: String,
+        tipoContenido: String,
+        contenido: ByteArray,
         usuarioId: Long?
-    ) {
-        dao.insertarHistorial(
-            HistorialEntity(
-                oportunidadId = oportunidadId,
-                fecha = Fechas.ahora(),
-                tipo = tipo,
-                descripcion = descripcion,
-                usuarioId = usuarioId
-            )
-        )
+    ): Boolean = escribir {
+        val cuerpo = contenido.toRequestBody(tipoContenido.toMediaTypeOrNull())
+        val parte = MultipartBody.Part.createFormData("archivo", nombre, cuerpo)
+        oportunidadesApi.subirEvidencia(oportunidadId, parte, usuarioId)
+    } != null
+
+    suspend fun eliminarEvidencia(id: Long, usuarioId: Long?): Boolean =
+        escribir { oportunidadesApi.eliminarEvidencia(id, usuarioId) } != null
+
+    // ---------- Eliminación ----------
+
+    /** El servidor responde 409 si el elemento todavía tiene dependencias; se muestra su motivo. */
+    private suspend fun eliminar(llamada: suspend () -> Unit): Eliminacion = try {
+        llamada()
+        sincronizar()
+        Eliminacion.Realizada
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Eliminacion.Bloqueada(ErroresRed.mensaje(e))
     }
+
+    suspend fun eliminarEvento(id: Long): Eliminacion = eliminar { eventosApi.eliminarEvento(id) }
+
+    suspend fun eliminarOrganizacion(id: Long): Eliminacion = eliminar { eventosApi.eliminarOrganizacion(id) }
+
+    suspend fun eliminarContacto(id: Long): Eliminacion = eliminar { eventosApi.eliminarContacto(id) }
+
+    /** Elimina la oportunidad con su seguimiento, propuestas, historial y resultado. Devuelve true si se eliminó. */
+    suspend fun eliminarOportunidad(id: Long): Boolean = escribir { oportunidadesApi.eliminar(id) } != null
 
     // ---------- Alertas ----------
 

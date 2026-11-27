@@ -15,9 +15,10 @@ import androidx.room.RoomDatabase
         SeguimientoEntity::class,
         PropuestaEntity::class,
         HistorialEntity::class,
-        ResultadoEntity::class
+        ResultadoEntity::class,
+        EvidenciaEntity::class
     ],
-    version = 2,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

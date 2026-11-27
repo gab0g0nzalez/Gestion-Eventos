@@ -4,6 +4,7 @@ import com.example.myapplication.data.EstadoOportunidad
 import com.example.myapplication.data.EventoEntity
 import com.example.myapplication.data.OportunidadEntity
 import com.example.myapplication.data.OportunidadResumen
+import com.example.myapplication.data.Perfil
 import com.example.myapplication.data.Prioridad
 import com.example.myapplication.data.PropuestaEntity
 import com.example.myapplication.data.SeguimientoEntity
@@ -134,6 +135,19 @@ object Validar {
             }
             if (!enRango(valor, 0, 1_000_000)) e[campo] = "Ingrese un número válido"
         }
+        return e
+    }
+
+    fun condiciones(d: DatosCondiciones): Map<String, String> {
+        val e = mutableMapOf<String, String>()
+        if (!Fechas.esValida(d.fechaInicio)) e["fechaInicio"] = FORMATO_FECHA
+        if (!Fechas.esValida(d.fechaTermino)) {
+            e["fechaTermino"] = FORMATO_FECHA
+        } else if (Fechas.esValida(d.fechaInicio) && d.fechaTermino < d.fechaInicio) {
+            e["fechaTermino"] = "Debe ser igual o posterior a la fecha de inicio"
+        }
+        if (!enRango(d.espacios, 0, 10_000)) e["espacios"] = "Ingrese un número válido"
+        if (d.costo.toLongOrNull()?.let { it >= 0 } != true) e["costo"] = "Ingrese un número válido"
         return e
     }
 
@@ -274,4 +288,68 @@ object Filtros {
                 (f.desde == null || o.fechaDeteccion >= f.desde) &&
                 (f.hasta == null || o.fechaDeteccion <= f.hasta)
         }
+}
+
+
+/**
+ * Qué puede hacer cada perfil, según el diagrama del caso:
+ * - Ejecutivo comercial: registra oportunidades y gestiona contactos, seguimientos y propuestas.
+ * - Supervisor comercial: además revisa la lista completa, ajusta prioridades y reasigna responsables.
+ * - Gestión de activaciones: es un módulo (no un rol), disponible para todos los perfiles.
+ */
+object Permisos {
+    fun puedeRegistrar(perfil: Perfil?): Boolean = perfil == Perfil.COMERCIAL || perfil == Perfil.SUPERVISOR
+
+    fun puedeGestionar(perfil: Perfil?): Boolean = puedeRegistrar(perfil)
+
+    fun puedeSupervisar(perfil: Perfil?): Boolean = perfil == Perfil.SUPERVISOR
+
+    fun puedeUsarActivaciones(perfil: Perfil?): Boolean = perfil != null
+}
+
+/** Carga de trabajo de una persona responsable (panel de supervisión). */
+data class CargaResponsable(val nombre: String, val total: Int, val activas: Int, val altaPrioridad: Int)
+
+data class ResumenSupervision(
+    val porResponsable: List<CargaResponsable> = emptyList(),
+    val sinResponsable: Int = 0,
+    val altaPrioridadActivas: Int = 0
+)
+
+object Supervision {
+    fun calcular(lista: List<OportunidadResumen>): ResumenSupervision {
+        val activas = lista.filter { !it.estado.cerrado }
+        val porResponsable = lista
+            .filter { it.responsableId != null }
+            .groupBy { it.responsableNombre ?: "Responsable ${it.responsableId}" }
+            .map { (nombre, ops) ->
+                CargaResponsable(
+                    nombre = nombre,
+                    total = ops.size,
+                    activas = ops.count { !it.estado.cerrado },
+                    altaPrioridad = ops.count { !it.estado.cerrado && it.prioridad == Prioridad.ALTA }
+                )
+            }
+            .sortedWith(compareByDescending<CargaResponsable> { it.activas }.thenBy { it.nombre })
+        return ResumenSupervision(
+            porResponsable = porResponsable,
+            sinResponsable = activas.count { it.responsableId == null },
+            altaPrioridadActivas = activas.count { it.prioridad == Prioridad.ALTA }
+        )
+    }
+}
+
+/** Oportunidades que el módulo de activaciones debe coordinar o ya realizó. */
+object Activaciones {
+    private val porCoordinar = setOf(
+        EstadoOportunidad.PROPUESTA_ENVIADA,
+        EstadoOportunidad.EN_ESPERA_RESPUESTA,
+        EstadoOportunidad.PARTICIPACION_CONFIRMADA
+    )
+
+    fun porCoordinar(lista: List<OportunidadResumen>): List<OportunidadResumen> =
+        lista.filter { it.estado in porCoordinar }
+
+    fun realizadas(lista: List<OportunidadResumen>): List<OportunidadResumen> =
+        lista.filter { it.estado == EstadoOportunidad.ACTIVACION_REALIZADA }
 }
