@@ -1,0 +1,16 @@
+# MySQL opcional. Con H2 (perfil por defecto) no hace falta Docker.
+#   docker compose up -d
+#   mvn -pl usuarios-service spring-boot:run -Dspring-boot.run.profiles=mysql   (idem eventos y oportunidades)
+# Las tres bases (usuarios_db, eventos_db, oportunidades_db) se crean solas.
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: gestion-eventos-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-datos:/var/lib/mysql
+volumes:
+  mysql-datos:
