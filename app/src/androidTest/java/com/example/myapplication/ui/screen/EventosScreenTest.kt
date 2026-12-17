@@ -6,17 +6,14 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onNode
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.example.myapplication.data.Eliminacion
 import com.example.myapplication.data.EventoEntity
 import com.example.myapplication.data.TipoOportunidad
 import com.example.myapplication.viewmodel.CatalogoViewModel
-import io.mockk.any
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.secondArg
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
 import org.junit.Test
